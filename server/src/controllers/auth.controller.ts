@@ -1,9 +1,11 @@
 import { Request, Response } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Restaurant } from '../models/Restaurant.model';
 import { User } from '../models/User.model';
 import { AuthPayload } from '../types/express';
+import { sendResetEmail } from '../utils/sendEmail';
 
 const generateToken = (payload: AuthPayload): string => {
   return jwt.sign(payload, process.env.JWT_SECRET as string, { expiresIn: '7d' });
@@ -129,4 +131,93 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
     },
     restaurant,
   });
+};
+
+// POST /api/auth/forgot-password
+export const forgotPassword = async (req: Request, res: Response): Promise<void> => {
+  const email =
+    typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+
+  if (!email) {
+    res.status(400).json({ message: 'Email is required' });
+    return;
+  }
+
+  const genericResponse = {
+    message: 'If an active account with that email exists, a password reset link has been sent.',
+  };
+
+  const user = await User.findOne({ email, isActive: true });
+  if (!user) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[DEV] No active account found for: ${email}`);
+    }
+    res.json(genericResponse);
+    return;
+  }
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+  user.resetPasswordToken = hashedToken;
+  user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+  await user.save();
+
+  // CLIENT_URL mein agar comma se 2 URLs hon toh sirf pehle wala clean URL use karega
+  const clientUrl =
+    (process.env.CLIENT_URL || 'http://localhost:3000')
+      .split(',')[0]
+      ?.trim()
+      .replace(/\/$/, '') || 'http://localhost:3000';
+
+  const resetUrl = `${clientUrl}/reset-password/${rawToken}`;
+
+  try {
+    await sendResetEmail({ to: user.email, resetUrl });
+  } catch (err) {
+    console.error('Failed to send reset email:', err);
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
+    await user.save();
+    res.status(500).json({ message: 'Could not send reset email. Please try again later.' });
+    return;
+  }
+
+  res.json(genericResponse);
+};
+
+// POST /api/auth/reset-password/:token
+export const resetPassword = async (req: Request, res: Response): Promise<void> => {
+  const rawToken = typeof req.params.token === 'string' ? req.params.token.trim() : '';
+  const newPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!rawToken) {
+    res.status(400).json({ message: 'Reset token is missing' });
+    return;
+  }
+
+  if (newPassword.length < 6) {
+    res.status(400).json({ message: 'Password must be at least 6 characters' });
+    return;
+  }
+
+  const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+  const user = await User.findOne({
+    resetPasswordToken: hashedToken,
+    resetPasswordExpires: { $gt: new Date() },
+    isActive: true,
+  });
+
+  if (!user) {
+    res.status(400).json({ message: 'Invalid or expired reset link' });
+    return;
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 10);
+  user.resetPasswordToken = undefined;
+  user.resetPasswordExpires = undefined;
+  await user.save();
+
+  res.json({ message: 'Password updated successfully. You can now sign in.' });
 };

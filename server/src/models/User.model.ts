@@ -7,6 +7,8 @@ export interface IUser extends Document {
   passwordHash: string;
   role: 'super_admin' | 'owner' | 'cashier' | 'kitchen';
   isActive: boolean;
+  resetPasswordToken?: string | undefined;
+  resetPasswordExpires?: Date | undefined;
 }
 
 const userSchema = new Schema<IUser>(
@@ -26,6 +28,8 @@ const userSchema = new Schema<IUser>(
       default: 'owner',
     },
     isActive: { type: Boolean, default: true },
+    resetPasswordToken: { type: String },
+    resetPasswordExpires: { type: Date },
   },
   { timestamps: true }
 );
